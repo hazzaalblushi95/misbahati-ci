@@ -1,0 +1,81 @@
+name: Build Misbahati
+
+# CI only: builds an unsigned iOS IPA (published as a release asset) and a
+# release APK. Signing keys are never in this repository; to sign the APK in
+# CI, add repository secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS,
+# KEY_PASSWORD. Without them the APK is unsigned and will not install.
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: unzip -o tasbih-public.zip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Decode signing key from secrets
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/tasbih.jks"
+      - name: Build release APK
+        working-directory: tasbih
+        env:
+          TASBIH_KEYSTORE_PATH: ${{ secrets.KEYSTORE_BASE64 != '' && format('{0}/tasbih.jks', runner.temp) || '' }}
+          TASBIH_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          TASBIH_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          TASBIH_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :composeApp:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: misbahati-android-apk
+          path: tasbih/composeApp/build/outputs/apk/release/*.apk
+
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: unzip -o tasbih-public.zip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: brew install xcodegen
+      - name: Build unsigned IPA
+        working-directory: tasbih/iosApp
+        run: |
+          chmod +x ../gradlew
+          xcodegen generate
+          xcodebuild -project Tasbih.xcodeproj -scheme Tasbih -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Tasbih.app Payload/
+          zip -qry Tasbih.ipa Payload
+          unzip -l Tasbih.ipa | head -12
+          ls -la Tasbih.ipa
+      - name: Publish IPA as a release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Misbahati IPA (unsigned)
+          body: Unsigned iOS build. Sign it with Sideloadly using your own Apple ID.
+          files: tasbih/iosApp/Tasbih.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: misbahati-iphone-ipa
+          path: tasbih/iosApp/Tasbih.ipa
